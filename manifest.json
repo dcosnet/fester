@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "fester",
+  "tools": {
+    "fester": {
+      "label": "Fester",
+      "path": "index.html"
+    }
+  }
+}
