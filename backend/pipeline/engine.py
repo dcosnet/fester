@@ -118,8 +118,8 @@ class PipelineEngine:
             btc_cfg = CONFIG.get("btc", {})
             self._btc_enabled = btc_cfg.get("enabled", True)
             if self._btc_enabled and probe_btc is not None:
-                btc_root = btc_cfg.get("root", "/opt/BTC")
-                self._btc_probe = probe_btc(btc_root)
+                self._btc_root = btc_cfg.get("root", "/opt/BTC")
+                self._btc_probe = probe_btc(self._btc_root)
         except Exception:
             self._btc_enabled = False
 
@@ -354,6 +354,16 @@ class PipelineEngine:
         def _do_stamp():
             stamp_info = verify_btc_stamp(binary_path)
 
+            if stamp_info["hash"] and not stamp_info["valid"]:
+                # Changed after it was stamped
+                return {
+                    "state": "stamp_failed",
+                    "binary": binary_path,
+                    "action": action["name"],
+                    "error": "file does not match its user.btc.hash",
+                    **stamp_info,
+                }
+
             if stamp_info["has_note"] or stamp_info["has_xattr"]:
                 # Binary already carries BTC stamps -- report them
                 return {
@@ -365,12 +375,14 @@ class PipelineEngine:
 
             # No stamps found -- try to apply them
             sys_label = self._btc_probe.get("sys_label", "DCOSNET-UNKNOWN-UNKNOWN-UNKNOWN")
-            arch = self._btc_probe.get("arch", "native")
+            arch = self._btc_probe.get("target_id") or self._btc_probe.get("arch", "native")
             apply_result = apply_btc_stamp(
                 binary_path=binary_path,
-                forge_step=action["name"],
+                step=action["name"],
                 sys_label=sys_label,
                 arch=arch,
+                btc_root=self._btc_root,
+                manifest=self._btc_probe.get("manifest"),
             )
 
             if apply_result["success"]:

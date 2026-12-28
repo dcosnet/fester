@@ -84,7 +84,7 @@ def build_project_env(project, node_config=None):
     ``toolchain_source`` key whose value is one of:
         "native"           -- host gcc (ccache + distcc)
         "native-cross"     -- host cross-compiler detected
-        "btc"              -- BTC sovereign toolchain is active
+        "btc"              -- BTC toolchain is active
         "btc-fallback-gcc" -- BTC probed but not usable, fell back to gcc
         "chroot"           -- generic distro chroot native
         "chroot-cross"     -- generic distro chroot cross-compiler

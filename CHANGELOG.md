@@ -5,7 +5,32 @@ All notable changes to Fester are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] — 2026-12-28
+
+### Fixed
+- **One marker format with BTC.sh 0.4.4 and sorcery-go 1.2.2.** Fester wrote
+  its own note type and looked for note text that `readelf` prints as hex
+  bytes, so it found no note in any stamped binary, its own included. It now
+  reads the ELF section itself and writes the same bytes as BTC.sh, with the
+  signature tier and token and all four `user.btc.*` attributes. Stamps of
+  older releases are still read.
+- `user.btc.hash` is taken after the debug symbols are split off, so it
+  matches the file
+- SYS_LABELs with a hyphen in the target (`HASWELL-EP`) or the `SSE4_2` tier
+  parse into the right target and ISA
+- A binary that changed after it was stamped is reported as `stamp_failed`
+  instead of `verified`
+- The stamp records the BTC target ID and the toolchain's kernel version
+- The API reports the release version
+- `backend/cache` is in the repository. The `cache/` line in `.gitignore`
+  hid it, and the build engine could not be imported from a clone; the line
+  now covers the top-level folder only
+- `pip install .` works: `pyproject.toml` named the license twice
+
+### Changed
+- `apply_btc_stamp()` takes `step`, `btc_root` and `manifest`;
+  `verify_btc_stamp()` returns `step`, `sig_tier` and `sig_token`
+- 22 BTC targets in the docs (`broadwell`, `broadwell-ep`)
 
 ### Added
 - **BTC 0.4.0 multi-arch cross-compilation support** — `backend/toolchain/btc.py`
@@ -17,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     parsed SYS_LABEL and manifest data — usable by the Fester API
   - ISA flag table (`_ISA_FLAGS`) for AVX512, AVX2, SSE4_2, NEON, MIPS32, TILE
   - SSE4_2 ISA tier added for Intel Atom and AMD APU targets that lack AVX support
-  - 19 cross-compilation targets: Intel HEDT/Server (5), AMD Ryzen/EPYC (4),
+  - Cross-compilation targets: Intel HEDT/Server (5), AMD Ryzen/EPYC (4),
     AMD APU (4: apu-zn1 through apu-zn4), Intel Atom (4: silvermont, goldmont,
     tremont, sierraforest), embedded (mipselr2, armv7, tilegx)
   - SYS_LABEL parser updated for BTC 0.4.0 cross format:
@@ -40,7 +65,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `verify_btc_stamp()` — read .note.BTC ELF note + xattr stamps
   - `apply_btc_stamp()` — inject forensic stamps via assembly + objcopy + xattr
   - `merge_compiler_env()` — overlay BTC on ccache/distcc env
-  - Cross-project compatible: pipe-delimited .note.BTC format, type=1 (NT_VERSION), bare hex hash
 - **Podman integration** — `backend/integrations/podman.py` (full PodmanManager)
 - **Firecracker integration** — `backend/integrations/firecracker.py` (full FirecrackerManager)
 - **Podman/Firecracker executor adapters** — `backend/executor/adapters.py` (run_podman, run_firecracker)

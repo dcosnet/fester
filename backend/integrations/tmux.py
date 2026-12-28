@@ -40,7 +40,7 @@ class TmuxManager:
         return self._available
 
     def session_name(self, action: Dict[str, Any], build_id: Optional[str] = None) -> str:
-        """Return the canonical session name for an action."""
+        """Return the session name for an action."""
         name = action.get("name", "action")
         if build_id:
             return _safe_session_name(f"fester-{name}-{build_id}")

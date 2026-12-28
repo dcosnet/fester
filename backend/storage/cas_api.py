@@ -3,7 +3,7 @@ Content-Addressable Store (CAS) — shared artifact cache for sorcery-go + Feste
 
 This module provides both the storage backend (SQLite-backed CAS table) and
 the FastAPI router for HTTP access. sorcery-go pushes build artifacts (including
-.svb Sovereign Bundles) here after BundleSovereign completes, and Fester's
+.svb SMGL/OSC Bundles) here after BuildBundle completes, and Fester's
 PipelineEngine checks the CAS before dispatching — eliminating redundant
 rebuilds across the cluster.
 
@@ -31,7 +31,7 @@ Cross-runtime deduplication:
     so the runtime doesn't matter — only the content hash matters.
 
 Integration with sorcery-go:
-    sorcery-go's BundleSovereign produces .svb files with SHA-256 in the
+    sorcery-go's BuildBundle produces .svb files with SHA-256 in the
     METADATA.json. The Cauldron's post-bundle hook calls PUT /api/cas/{sha}
     with the .svb file. Fester's DAG executor calls HEAD /api/cas/{sha} to
     skip already-built targets.

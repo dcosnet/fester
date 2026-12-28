@@ -163,11 +163,11 @@ Optional (features activate automatically when installed):
 
 Fester integrates with BTC.sh for multi-architecture cross-compilation. The
 `backend/toolchain/btc.py` module probes for BTC golden images, parses their
-manifest sidecars, and configures the build environment for 19 supported targets:
+manifest sidecars, and configures the build environment for 22 supported targets:
 
 | Family           | Targets                                                        | ISA Tiers        |
 |------------------|----------------------------------------------------------------|------------------|
-| Intel HEDT/Server| haswell, haswell-ep, skylake, skylake-x, skylake-server       | AVX2, AVX512     |
+| Intel HEDT/Server| haswell, haswell-ep, broadwell, broadwell-ep, skylake, skylake-x, skylake-server | AVX2, AVX512     |
 | AMD Ryzen/EPYC   | znver1, znver2, znver3, znver4                                 | AVX2, AVX512     |
 | AMD APU          | apu-zn1, apu-zn2, apu-zn3, apu-zn4                             | AVX2             |
 | Intel Atom       | atom-silvermont, atom-goldmont, atom-tremont, atom-sierraforest| SSE4_2           |

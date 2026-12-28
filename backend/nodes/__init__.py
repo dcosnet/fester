@@ -1,7 +1,7 @@
 """
 backend.nodes package.
 
-Re-exports the canonical NodeState + NodeStateRegistry from
+Re-exports NodeState + NodeStateRegistry from
 state_model.py for callers that do `from backend.nodes import NodeState`.
 
 The legacy CLI script (formerly backend/nodes.py) is now at

@@ -73,7 +73,7 @@ INFO:     Uvicorn running on http://0.0.0.0:8181
 Verify it's up:
 ```bash
 curl http://localhost:8181/api/health
-# → {"status":"ok","version":"0.2.0","bus_subscribers":6,...}
+# → {"status":"ok","version":"0.4.0","bus_subscribers":6,...}
 ```
 
 ## 4. Open the UI

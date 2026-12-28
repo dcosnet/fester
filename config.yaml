@@ -121,7 +121,7 @@ nodes:
 #            lede, lunar, chroot
 #   - If omitted, selection falls through: per-node -> global -> btc -> native
 #   - "native" = host gcc/g++ (default fallback)
-#   - "btc"    = BTC.sh sovereign-forged toolchain (if btc.enabled)
+#   - "btc"    = BTC.sh toolchain (if btc.enabled)
 #   - "chroot" = generic distro chroot (auto-detect)
 #   - Others are distro-specific chroot/buildroot providers.
 #
@@ -131,8 +131,8 @@ nodes:
 # toolchain:
 #   provider: native
 
-# BTC Sovereign Toolchain Integration (BTC-0.4.0+ Cross-Compilation)
-# Set enabled: true to use the BTC.sh sovereign-forged toolchain.
+# BTC Toolchain Integration (BTC-0.4.0+ Cross-Compilation)
+# Set enabled: true to use the BTC.sh toolchain.
 # This is checked AFTER the toolchain.provider setting above.
 #
 # BTC 0.4.0 supports multi-architecture cross-compilation.  The 'target'

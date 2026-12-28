@@ -1,14 +1,15 @@
 """BTC.sh (Build Tool Chain) integration for Fester.
 
-BTC.sh produces a sovereign, forensically-stamped GCC toolchain with:
+BTC.sh produces a self-hosted, forensically-stamped GCC toolchain with:
   - .note.BTC ELF note section (Silicon Birth Certificate)
-  - xattr identity stamps (user.btc.identity, user.btc.hash)
+  - xattr stamps (user.btc.identity, .hash, .sig.tier, .sig.token)
   - Separated debug symbols with GNU debug links
-  - Thermal + entropy sentinel during the forge process
+  - Thermal + entropy sentinel during the build
   - Multi-architecture cross-compilation support (BTC-0.4.0+)
 
 Supported target families (BTC-0.4.0+):
-  x86_64: haswell, haswell-ep, skylake, skylake-x, skylake-server,
+  x86_64: haswell, haswell-ep, broadwell, broadwell-ep,
+          skylake, skylake-x, skylake-server,
           znver1, znver2, znver3, znver4,
           apu-zn1, apu-zn2, apu-zn3, apu-zn4,
           atom-silvermont, atom-goldmont, atom-tremont, atom-sierraforest
@@ -22,6 +23,10 @@ This module allows Fester to:
   3. Verify BTC forensic stamps on build outputs
   4. Pass BTC-aware build environments to executors
   5. Track BTC SYS_LABEL for cross-node provenance
+
+The marker format is defined by BTC.sh (f_stamp_binary) and described in
+"File Markers" in BTC.sh-Technical-Reference.md. sorcery-go reads and writes
+the same format in pkg/toolchain/btcstamp.go. Change all three together.
 """
 
 import hashlib
@@ -30,6 +35,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -40,14 +46,18 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # SYS_LABEL parsing
 # ---------------------------------------------------------------------------
-# BTC 0.3.x native format: DCOSNET-{MICROARCH}-{ISA}-{OPT}
-#   Example: DCOSNET-HASWELL-AVX2-LTO
-# BTC 0.4.0 cross format:  DCOSNET-{FAMILY}-{TARGET_ID}-{ISA}-CROSS
+# Native format: DCOSNET-{TARGET_ID}-{ISA}-LTO
+#   Examples: DCOSNET-HASWELL-AVX2-LTO, DCOSNET-ATOM-GOLDMONT-SSE4_2-LTO
+# Cross format:  DCOSNET-{FAMILY}-{TARGET_ID}-{ISA}-CROSS
 #   Example: DCOSNET-MIPS-MIPSELR2-MIPS32-CROSS
-# Unified regex: both formats have 3 or 4 uppercase segments separated by "-"
+# Target IDs and families may contain "-" (HASWELL-EP, AMD-APU), so the ISA
+# tag is what the label is split on.
 _SYS_LABEL_RE = re.compile(
-    r"^DCOSNET-([A-Z0-9]+)(?:-([A-Z0-9]+))?-([A-Z0-9]+)(?:-([A-Z0-9]+))?$"
+    r"^DCOSNET-([A-Z0-9-]+)-(AVX2|AVX512|SSE4_2|NEON|MIPS32|TILE)-(LTO|CROSS)$"
 )
+
+# Architecture families of the BTC targets, longest first.
+_FAMILIES = ("amd-apu", "intel", "amd", "atom", "mips", "arm", "tile")
 
 # Golden image filename pattern
 _GOLDEN_RE = re.compile(r"^(.+)-toolchain-golden\.tar\.xz$")
@@ -55,18 +65,21 @@ _GOLDEN_RE = re.compile(r"^(.+)-toolchain-golden\.tar\.xz$")
 # Manifest filename pattern: {SYS_LABEL}-manifest.json
 _MANIFEST_RE = re.compile(r"^(.+)-manifest\.json$")
 
-# .note.BTC stamp field parser
-_NOTE_FIELD_RE = re.compile(r"(\w+):\s*([^\|]+)")
+# The .note.BTC note: owner, type, and the fields of its text.
+_NOTE_SECTION = ".note.BTC"
+_NOTE_OWNER = b"DCOSNET"
+_NOTE_TYPE = 0xB7C
+# Written by Fester up to 0.3.0, sorcery-go up to 1.2.1 and old BTC.sh
+# releases. Still read, never written.
+_OLD_NOTE_OWNER = b"BTC"
 
-# Maps readelf note field keys (lowercase) to result dict keys.
-# Unified lookup avoids a long if/elif chain (PEP 868 / SEI CERT).
 _NOTE_KEY_MAP = {
-    "org": "org",
-    "k": "kernel",
-    "kernel": "kernel",
-    "arch": "arch",
-    "label": "label",
-    "forge": "forge",
+    "Org": "org",
+    "K": "kernel",
+    "Arch": "arch",
+    "Label": "label",
+    "SigTier": "sig_tier",
+    "Sig": "sig_token",
 }
 
 # ISA flag table — maps ISA tag (uppercase) to compiler flags.
@@ -93,48 +106,33 @@ _KNOWN_MARCH = {
 def _parse_sys_label(label: str) -> Dict[str, str]:
     """Parse a SYS_LABEL into its component parts.
 
-    BTC 0.3.x: DCOSNET-HASWELL-AVX2-LTO
-      -> family=HASWELL, target_id=AVX2, isa=LTO, opt=""
+    DCOSNET-HASWELL-EP-AVX2-LTO
+      -> family=haswell-ep, target_id=haswell-ep, isa=avx2, opt=lto
 
-    BTC 0.4.0 cross: DCOSNET-MIPS-MIPSELR2-MIPS32-CROSS
-      -> family=MIPS, target_id=MIPSELR2, isa=MIPS32, opt=CROSS
-
-    BTC 0.4.0 native: DCOSNET-HASWELL-AVX2-LTO (unchanged)
-      -> family=HASWELL, target_id="", isa=AVX2, opt=LTO
+    DCOSNET-MIPS-MIPSELR2-MIPS32-CROSS
+      -> family=mips, target_id=mipselr2, isa=mips32, cross=1
 
     Returns a dict with keys: full, family, target_id, isa, opt, cross.
+    A label in another format gives only "full".
     """
     m = _SYS_LABEL_RE.match(label)
     if not m:
         return {"full": label}
-
-    groups = m.groups()
-    result: Dict[str, str] = {"full": label}
-
-    if len(groups) == 4 and groups[3] == "CROSS":
-        # 4-segment: DCOSNET-FAMILY-TARGET_ID-ISA-CROSS
-        result["family"] = groups[0].lower()
-        result["target_id"] = groups[1].lower()
-        result["isa"] = groups[2].lower()
-        result["opt"] = ""
-        result["cross"] = "1"
-    elif groups[1] in ("AVX2", "AVX512", "SSE4_2", "NEON", "MIPS32", "TILE", "LTO"):
-        # 3-segment native: DCOSNET-MICROARCH-ISA-OPT
-        # The first group IS the microarch/target_id
-        result["family"] = groups[0].lower()
-        result["target_id"] = groups[0].lower()
-        result["isa"] = groups[1].lower()
-        result["opt"] = groups[2].lower() if groups[2] else ""
-        result["cross"] = "0"
-    else:
-        # Fallback: treat first two as family + target_id
-        result["family"] = groups[0].lower()
-        result["target_id"] = groups[1].lower() if groups[1] else groups[0].lower()
-        result["isa"] = groups[2].lower() if groups[2] else ""
-        result["opt"] = groups[3].lower() if groups[3] else ""
-        result["cross"] = "0"
-
-    return result
+    target, isa, tail = (g.lower() for g in m.groups())
+    family = target
+    if tail == "cross":
+        for name in _FAMILIES:
+            if target.startswith(name + "-"):
+                family, target = name, target[len(name) + 1:]
+                break
+    return {
+        "full": label,
+        "family": family,
+        "target_id": target,
+        "isa": isa,
+        "opt": "" if tail == "cross" else tail,
+        "cross": "1" if tail == "cross" else "0",
+    }
 
 
 def _run(cmd: list, timeout: int = 30) -> Tuple[int, str]:
@@ -271,10 +269,10 @@ def probe_btc(
         result["target_march"] = manifest.get("target_march", "")
         result["target_id"] = manifest.get("target_id", result["target_id"])
         result["arch"] = manifest.get("target_arch", result["arch"])
-        result["cross"] = str(manifest.get("cross_mode", result["cross"]))
+        result["cross"] = str(int(manifest.get("cross_mode", result["cross"])))
 
     # Check for BTC.sh in common locations
-    for candidate in [root / "BTC.sh", Path("/usr/local/bin/BTC.sh")]:
+    for candidate in [root / "BTC.sh", Path("/usr/bin/btc.sh"), Path("/usr/local/bin/BTC.sh")]:
         if candidate.is_file():
             result["btc_path"] = str(candidate.resolve())
             break
@@ -283,10 +281,10 @@ def probe_btc(
         result["available"] = True
     elif result.get("golden_image"):
         # Golden image exists but BTC.sh is not installed — BTC toolchain
-        # is usable for builds but cannot be re-forged.
+        # is usable for builds but cannot be rebuilt.
         result["available"] = True
         logger.warning("btc: golden image found but BTC.sh is missing; "
-                       "toolchain is usable but re-forge is not available")
+                       "toolchain is usable but a rebuild is not available")
     else:
         logger.debug("btc: no golden image or BTC.sh found")
 
@@ -300,7 +298,7 @@ def probe_btc(
 def _btc_sysroot(btc_root: str, sys_label: str) -> str:
     """Return the expected extracted sysroot path for a given SYS_LABEL.
 
-    BTC.sh extracts the toolchain into the cleanroom during the forge,
+    BTC.sh extracts the toolchain into the cleanroom during the build,
     then packages it.  After extraction, the sysroot lives at
     ``{btc_root}/{SYS_LABEL}-cleanroom/`` or wherever the operator
     extracted the golden image.
@@ -423,21 +421,131 @@ def btc_build_env(
 # 3. verify_btc_stamp -- read forensic stamps from a binary
 # ---------------------------------------------------------------------------
 
+def _elf_section(data: bytes, wanted: str) -> Optional[bytes]:
+    """Return the bytes of a section of an ELF image, or None."""
+    try:
+        wide = {1: False, 2: True}[data[4]]
+        end = {1: "<", 2: ">"}[data[5]]
+        if wide:
+            shoff, = struct.unpack_from(end + "Q", data, 0x28)
+            entsize, count, names = struct.unpack_from(end + "HHH", data, 0x3A)
+        else:
+            shoff, = struct.unpack_from(end + "I", data, 0x20)
+            entsize, count, names = struct.unpack_from(end + "HHH", data, 0x2E)
+        if not shoff:
+            return None
+
+        def header(i: int) -> Tuple[int, int, int, int, int]:
+            base = shoff + i * entsize
+            if wide:
+                name, _, _, _, off, size, link = struct.unpack_from(end + "IIQQQQI", data, base)
+            else:
+                name, _, _, _, off, size, link = struct.unpack_from(end + "IIIIIII", data, base)
+            return name, off, size, link, i
+
+        # Files with very many sections keep the real numbers in header 0.
+        if count == 0:
+            count = header(0)[2]
+        if names == 0xFFFF:
+            names = header(0)[3]
+        _, str_off, str_size, _, _ = header(names)
+        table = data[str_off:str_off + str_size]
+        for i in range(1, count):
+            name, off, size, _, _ = header(i)
+            if table[name:table.index(b"\0", name)] == wanted.encode():
+                return data[off:off + size]
+    except (KeyError, IndexError, ValueError, struct.error):
+        pass
+    return None
+
+
+def _is_elf(path: str) -> bool:
+    with open(path, "rb") as f:
+        return f.read(4) == b"\x7fELF"
+
+
+def _parse_note_text(text: str) -> Dict[str, str]:
+    """Split "Org: dcos.net|K:7.4|..." into result fields.
+
+    The build step always follows Label; it is taken by position because
+    older tools gave the field other names.
+    """
+    fields: Dict[str, str] = {}
+    step_next = False
+    for part in text.rstrip("\0").split("|"):
+        key, sep, value = part.partition(":")
+        name = "step" if step_next else _NOTE_KEY_MAP.get(key.strip())
+        if sep and name:
+            fields[name] = value.strip()
+            step_next = name == "label"
+    return fields if fields.get("org") and fields.get("label") else {}
+
+
+def _decode_note(data: bytes, end: str) -> Dict[str, str]:
+    """Find the BTC note in the bytes of a .note.BTC section."""
+    if data.startswith(b"\x7fELF"):
+        # Old tools stored the whole assembled object in the section.
+        inner = _elf_section(data, _NOTE_SECTION)
+        if not inner or inner.startswith(b"\x7fELF"):
+            return {}
+        return _decode_note(inner, _byte_order(data))
+    pos = 0
+    while pos + 12 <= len(data):
+        name_size, desc_size, kind = struct.unpack_from(end + "III", data, pos)
+        desc_at = pos + 12 + (name_size + 3) // 4 * 4
+        if desc_at + desc_size > len(data):
+            break
+        owner = data[pos + 12:pos + 12 + name_size].rstrip(b"\0")
+        if (owner == _NOTE_OWNER and kind == _NOTE_TYPE) or owner == _OLD_NOTE_OWNER:
+            fields = _parse_note_text(data[desc_at:desc_at + desc_size].decode("utf-8", "replace"))
+            if fields:
+                return fields
+        pos = desc_at + (desc_size + 3) // 4 * 4
+    return {}
+
+
+def _byte_order(data: bytes) -> str:
+    return ">" if data[5:6] == b"\x02" else "<"
+
+
+def _read_note(path: str) -> Dict[str, str]:
+    """Return the fields of a file's .note.BTC note, {} when it has none."""
+    if not _is_elf(path):
+        return {}
+    with open(path, "rb") as f:
+        data = f.read()
+    section = _elf_section(data, _NOTE_SECTION)
+    return _decode_note(section, _byte_order(data)) if section else {}
+
+
+def _get_xattr(path: str, name: str) -> str:
+    try:
+        return os.getxattr(path, name).decode("utf-8", "replace").rstrip("\0")
+    except OSError:
+        return ""
+
+
+def _file_sha256(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 def verify_btc_stamp(binary_path: str) -> Dict[str, Any]:
     """Read BTC forensic stamps from a compiled binary.
 
-    Uses ``readelf -n`` to extract the ``.note.BTC`` section and
-    ``getfattr`` to read extended attributes.  Computes a SHA-256 of
-    the file and checks it against the ``user.btc.hash`` xattr.
+    Reads the ``.note.BTC`` section and the ``user.btc.*`` extended
+    attributes, and checks the file's SHA-256 against ``user.btc.hash``.
 
     Returns a dict with:
-        has_note  (bool)  - .note.BTC section was found
+        has_note  (bool)  - .note.BTC note was found
         has_xattr (bool)  - xattr stamps were found
         org       (str)   - organisation field, or empty
         kernel    (str)   - kernel version field, or empty
-        arch      (str)   - architecture field, or empty
+        arch      (str)   - BTC target ID, or empty
         label     (str)   - SYS_LABEL field, or empty
-        forge     (str)   - forge step field, or empty
+        step      (str)   - build step field, or empty
+        sig_tier  (str)   - signature tier (cluster, tpm, poly), or empty
+        sig_token (str)   - signature token, or empty
         identity  (str)   - user.btc.identity xattr value, or empty
         hash      (str)   - user.btc.hash xattr value, or empty
         valid     (bool)  - True if the computed SHA-256 matches the stamp
@@ -449,7 +557,9 @@ def verify_btc_stamp(binary_path: str) -> Dict[str, Any]:
         "kernel": "",
         "arch": "",
         "label": "",
-        "forge": "",
+        "step": "",
+        "sig_tier": "",
+        "sig_token": "",
         "identity": "",
         "hash": "",
         "valid": False,
@@ -459,77 +569,72 @@ def verify_btc_stamp(binary_path: str) -> Dict[str, Any]:
         logger.debug("btc: verify: binary not found: %s", binary_path)
         return result
 
-    # -- readelf -n: look for .note.BTC --
-    rc, out = _run(["readelf", "-n", binary_path])
-    if rc == 0:
-        # readelf may emit multiple note sections; find the one that
-        # contains BTC-specific fields.
-        for line in out.splitlines():
-            for m in _NOTE_FIELD_RE.finditer(line):
-                key, val = m.group(1).lower(), m.group(2).strip()
-                field = _NOTE_KEY_MAP.get(key)
-                if field is not None:
-                    result[field] = val
-                    result["has_note"] = True
+    try:
+        note = _read_note(binary_path)
+        result.update(note)
+        result["has_note"] = bool(note)
 
-    # -- getfattr: read xattr stamps --
-    rc, out = _run(["getfattr", "-n", "user.btc.identity", binary_path])
-    if rc == 0:
-        # Output looks like: # file: /path/binary
-        #                    user.btc.identity="..."
-        for line in out.splitlines():
-            if line.strip().startswith("user.btc.identity="):
-                result["identity"] = line.split("=", 1)[1].strip('"')
-                result["has_xattr"] = True
+        result["identity"] = _get_xattr(binary_path, "user.btc.identity")
+        result["hash"] = _get_xattr(binary_path, "user.btc.hash")
+        result["has_xattr"] = bool(result["identity"] or result["hash"])
+        for field, name in (("sig_tier", "user.btc.sig.tier"),
+                            ("sig_token", "user.btc.sig.token")):
+            result[field] = result[field] or _get_xattr(binary_path, name)
 
-    rc, out = _run(["getfattr", "-n", "user.btc.hash", binary_path])
-    if rc == 0:
-        for line in out.splitlines():
-            if line.strip().startswith("user.btc.hash="):
-                result["hash"] = line.split("=", 1)[1].strip('"')
-                result["has_xattr"] = True
-
-    # -- SHA-256 integrity check --
-    if result["hash"]:
-        sha256 = hashlib.sha256()
-        try:
-            with open(binary_path, "rb") as f:
-                for chunk in iter(lambda: f.read(65536), b""):
-                    sha256.update(chunk)
-            computed = sha256.hexdigest()
-            # Strip optional "sha256:" prefix for cross-project compatibility
-            # (sorcery-go writes bare hex, but future consumers may prefix).
-            stored_hash = result["hash"]
-            if stored_hash.startswith("sha256:"):
-                stored_hash = stored_hash[7:]
-            result["valid"] = computed == stored_hash
+        if result["hash"]:
+            computed = _file_sha256(binary_path)
+            result["valid"] = computed == result["hash"].removeprefix("sha256:")
             if not result["valid"]:
-                logger.warning(
-                    "btc: hash mismatch for %s: computed=%s stamp=%s",
-                    binary_path, computed, result["hash"],
-                )
-        except OSError as exc:
-            logger.warning("btc: could not hash %s: %s", binary_path, exc)
+                logger.warning("btc: hash mismatch for %s: computed=%s stamp=%s",
+                               binary_path, computed, result["hash"])
+    except OSError as exc:
+        logger.warning("btc: could not read %s: %s", binary_path, exc)
 
     return result
 
 
 # ---------------------------------------------------------------------------
-# 4. apply_btc_stamp -- inject forensic stamps into a binary
+# 4. apply_btc_stamp -- write forensic stamps to a binary
 # ---------------------------------------------------------------------------
+
+def btc_signature(btc_root: str = "/opt/BTC",
+                  manifest: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """Return this machine's signature tier and token.
+
+    Same order as BTC.sh: cluster token, TPM seal, per-machine salt. The
+    full TPM token is not stored on disk, so a sealed toolchain gives the
+    preview from its manifest. ("none", "") when there is no signature.
+    """
+    def read(name: str) -> str:
+        try:
+            return (Path(btc_root) / name).read_text().strip()
+        except OSError:
+            return ""
+
+    token = read(".btc-cluster-token")
+    if token:
+        return "cluster", token
+    if manifest and manifest.get("sig_tier") == "tpm":
+        return "tpm", str(manifest.get("sig_token_preview", "")).removesuffix("...")
+    token = read(".btc-salt")
+    return ("poly", token) if token else ("none", "")
+
 
 def apply_btc_stamp(
     binary_path: str,
-    forge_step: str,
+    step: str,
     sys_label: str,
-    kernel_ver: str = "7.1",
+    kernel_ver: str = "",
     arch: str = "haswell",
+    btc_root: str = "/opt/BTC",
+    manifest: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Apply BTC forensic stamps to a compiled binary.
+    """Write the BTC markers to a compiled binary, the way BTC.sh does.
 
-    This creates a ``.note.BTC`` ELF note section via a temporary
-    assembly stub, sets extended attributes, and optionally separates
-    debug symbols (when ``BTC_STRIP_MODE=1``).
+    Replaces the ``.note.BTC`` note, optionally separates the debug
+    symbols (when ``BTC_STRIP_MODE=1``), then hashes the final file and
+    sets the extended attributes. *kernel_ver* defaults to the kernel in
+    the toolchain's manifest, else the running one.
 
     Errors are logged as warnings but never cause the build to fail --
     stamping is a best-effort post-build enhancement.
@@ -550,122 +655,77 @@ def apply_btc_stamp(
         logger.warning("btc: stamp: %s", result["error"])
         return result
 
-    # Build the note payload string
-    stamp = (
-        f"Org: dcos.net|K:{kernel_ver}|"
-        f"Arch:{arch}|Label:{sys_label}|Forge:{forge_step}"
+    kernel_ver = kernel_ver or (manifest or {}).get("kernel", "") or os.uname().release
+    tier, token = btc_signature(btc_root, manifest)
+    text = (
+        f"Org: dcos.net|K:{kernel_ver}|Arch:{arch}|Label:{sys_label}"
+        f"|Step:{step}|SigTier:{tier}|Sig:{token}"
     )
 
-    note_obj = None
     try:
-        # -- Create a temporary .note.BTC object file via inline asm --
-        note_obj = _assemble_btc_note(stamp)
-        if note_obj is None:
-            result["error"] = "failed to assemble .note.BTC stub"
+        if not _is_elf(binary_path):
+            result["error"] = "not an ELF file"
+            logger.warning("btc: stamp: %s: %s", binary_path, result["error"])
+            return result
+        result["error"] = _write_note(binary_path, text)
+        if result["error"]:
             logger.warning("btc: stamp: %s", result["error"])
             return result
-
-        # Inject the note section into the binary
-        tmp_binary = binary_path + ".btc.tmp"
-        rc, _ = _run([
-            "objcopy",
-            "--add-section", ".note.BTC=" + note_obj,
-            "--set-section-flags", ".note.BTC=alloc,readonly",
-            binary_path,
-            tmp_binary,
-        ])
-        if rc != 0:
-            result["error"] = "objcopy --add-section failed"
-            logger.warning("btc: stamp: %s", result["error"])
-            return result
-
-        # Replace the original binary
-        shutil.move(tmp_binary, binary_path)
-        os.chmod(binary_path, os.stat(binary_path).st_mode | 0o111)
         result["success"] = True
 
+        if os.environ.get("BTC_STRIP_MODE", "0") == "1":
+            result["stripped"] = _separate_debug_symbols(binary_path)
+
+        # Last, so the hash is that of the finished file.
+        for name, value in (
+            ("user.btc.identity", f"BTC-{sys_label}-{kernel_ver}-{tier}"),
+            ("user.btc.hash", _file_sha256(binary_path)),
+            ("user.btc.sig.tier", tier),
+            ("user.btc.sig.token", token),
+        ):
+            try:
+                os.setxattr(binary_path, name, value.encode())
+            except OSError as exc:
+                logger.warning("btc: failed to set %s on %s: %s", name, binary_path, exc)
     except OSError as exc:
         result["error"] = str(exc)
         logger.warning("btc: stamp: %s", result["error"])
-        return result
-
-    finally:
-        if note_obj and os.path.isfile(note_obj):
-            try:
-                os.unlink(note_obj)
-            except OSError:
-                pass
-
-    # -- Set extended attributes --
-    _set_btc_xattr(binary_path, sys_label, stamp)
-
-    # -- Optional debug symbol separation --
-    if os.environ.get("BTC_STRIP_MODE", "0") == "1":
-        result["stripped"] = _separate_debug_symbols(binary_path)
 
     return result
 
 
-def _assemble_btc_note(stamp: str) -> Optional[str]:
-    """Assemble a small .note.BTC ELF note object and return its path.
+def _encode_note(text: str, end: str) -> bytes:
+    """Build the section bytes: name size, text size, type, name, text."""
+    name, desc = _NOTE_OWNER + b"\0", text.encode()
+    out = struct.pack(end + "III", len(name), len(desc), _NOTE_TYPE)
+    for part in (name, desc):
+        out += part + b"\0" * (-len(part) % 4)
+    return out
 
-    The note is built as a temporary .s file compiled with ``gcc -c``.
-    Returns the path to the .o file, or None on failure.
+
+def _write_note(binary_path: str, text: str) -> str:
+    """Replace the .note.BTC section; return an error message or "".
+
+    The work is done on a copy, so a failure leaves the file as it was.
     """
-    note_name = "BTC"
-    # n_namesz includes the null terminator; n_descsz is len(stamp)+1
-    note_asm = (
-        '.section .note.BTC, "a", @note\n'
-        '.balign 4\n'
-        '.long 4               /* namesz  */\n'
-        f'.long {len(stamp) + 1} /* descsz  */\n'
-        '.long 1               /* type (NT_VERSION) */\n'
-        '.asciz "BTC"          /* name    */\n'
-        f'.asciz "{stamp}"     /* desc    */\n'
-        '.balign 4\n'
-    )
-
-    tmp_s = None
-    tmp_o = None
-    try:
-        fd_s, tmp_s = tempfile.mkstemp(suffix=".s")
-        os.write(fd_s, note_asm.encode())
-        os.close(fd_s)
-
-        tmp_o = tmp_s.replace(".s", ".o")
-        rc, _ = _run(["gcc", "-c", tmp_s, "-o", tmp_o])
-        if rc == 0 and os.path.isfile(tmp_o):
-            return tmp_o
-        return None
-    except OSError:
-        return None
-    finally:
-        if tmp_s and os.path.isfile(tmp_s):
-            try:
-                os.unlink(tmp_s)
-            except OSError:
-                pass
-
-
-def _set_btc_xattr(binary_path: str, sys_label: str, stamp: str) -> None:
-    """Set BTC extended attributes on a binary.
-
-    Sets user.btc.identity to the SYS_LABEL and user.btc.hash to the
-    SHA-256 hex digest of the file contents.
-    """
-    try:
-        # Compute SHA-256 of the file *before* setting xattrs (so the
-        # hash does not depend on the xattr data itself).
-        sha256 = hashlib.sha256()
-        with open(binary_path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                sha256.update(chunk)
-        file_hash = sha256.hexdigest()
-
-        _run(["setfattr", "-n", "user.btc.identity", "-v", sys_label, binary_path])
-        _run(["setfattr", "-n", "user.btc.hash", "-v", file_hash, binary_path])
-    except OSError as exc:
-        logger.warning("btc: failed to set xattr on %s: %s", binary_path, exc)
+    with open(binary_path, "rb") as f:
+        end = _byte_order(f.read(6))
+    with tempfile.TemporaryDirectory(prefix=".btc-stamp-",
+                                     dir=os.path.dirname(os.path.abspath(binary_path))) as tmp:
+        note, plain, stamped = (os.path.join(tmp, n) for n in ("note.bin", "plain", "stamped"))
+        Path(note).write_bytes(_encode_note(text, end))
+        for cmd in (
+            ["objcopy", "--remove-section", _NOTE_SECTION, binary_path, plain],
+            ["objcopy", "--add-section", f"{_NOTE_SECTION}={note}",
+             "--set-section-flags", f"{_NOTE_SECTION}=readonly", plain, stamped],
+            ["objcopy", "--set-section-alignment", f"{_NOTE_SECTION}=4", stamped],
+        ):
+            rc, out = _run(cmd)
+            if rc != 0:
+                return f"objcopy {cmd[1]} failed: {out.strip()}"
+        shutil.copymode(binary_path, stamped)
+        os.replace(stamped, binary_path)
+    return ""
 
 
 def _separate_debug_symbols(binary_path: str) -> bool:
@@ -680,6 +740,12 @@ def _separate_debug_symbols(binary_path: str) -> bool:
     """
     debug_path = binary_path + ".debug"
     try:
+        # A file that already has a debug link is only stripped, so the
+        # symbols split off earlier are not replaced by empty ones.
+        with open(binary_path, "rb") as f:
+            if _elf_section(f.read(), ".gnu_debuglink") is not None:
+                return _run(["strip", "--strip-unneeded", binary_path])[0] == 0
+
         rc, _ = _run([
             "objcopy", "--only-keep-debug", binary_path, debug_path,
         ])

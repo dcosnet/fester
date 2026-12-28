@@ -46,16 +46,18 @@ scoring model. Available modes:
 
 ## BTC.sh Integration
 
-Fester integrates with BTC.sh (Build Tool Chain) cross-compilation forges
+Fester integrates with BTC.sh (Build Tool Chain) cross-compilers
 via `backend/toolchain/btc.py`. The integration layer:
 
 1. **Probes** `/opt/BTC/` for golden image tarballs and manifest JSON sidecars.
-2. **Parses** the SYS_LABEL format: `DCOSNET-{FAMILY}-{TARGET_ID}-{ISA}-CROSS`.
+2. **Parses** the SYS_LABEL formats `DCOSNET-{TARGET_ID}-{ISA}-LTO` (native) and
+   `DCOSNET-{FAMILY}-{TARGET_ID}-{ISA}-CROSS`.
 3. **Configures** build environment variables (CC, CXX, CFLAGS, LDFLAGS) using
    the target's microarchitecture, ISA tier, and cross-compiler triple from
    the manifest.
-4. **Verifies** `.note.BTC` ELF stamps and `user.btc.stamp` xattr on build
-   outputs to confirm they were produced by a BTC-forged toolchain.
+4. **Stamps and verifies** build outputs: the `.note.BTC` ELF note and the
+   `user.btc.*` attributes, in the format BTC.sh defines ("File Markers" in
+   BTC.sh-Technical-Reference.md).
 
 ### Supported ISA Tiers
 
@@ -68,9 +70,9 @@ via `backend/toolchain/btc.py`. The integration layer:
 | MIPS32   | (per-target architecture)                            |
 | TILE     | (per-target architecture)                            |
 
-### Supported BTC Targets (19 total)
+### Supported BTC Targets (22 total)
 
-**Intel HEDT/Server:** haswell, haswell-ep, skylake, skylake-x, skylake-server
+**Intel HEDT/Server:** haswell, haswell-ep, broadwell, broadwell-ep, skylake, skylake-x, skylake-server
 **AMD Ryzen/EPYC:** znver1, znver2, znver3, znver4
 **AMD APU:** apu-zn1, apu-zn2, apu-zn3, apu-zn4
 **Intel Atom:** atom-silvermont, atom-goldmont, atom-tremont, atom-sierraforest
@@ -114,4 +116,4 @@ authentication (nginx + OAuth2 Proxy, Traefik + Authelia, etc.).
 | 0.1.0   | 2026-06-25 | Initial project structure, stubbed modules    |
 | 0.2.0   | 2026-06-27 | Real FastAPI backend, 7-page UI, WebSocket   |
 | 0.3.0   | 2026-06-28 | Storage layer, tmux, cause graph, debugger   |
-| Unreleased | —       | BTC 0.4.0 integration, CAS API, SSE4_2 ISA  |
+| 0.4.0   | 2026-12-28 | BTC.sh 0.4.4 markers, CAS API, Podman, Firecracker |

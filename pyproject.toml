@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fester"
-version = "0.3.0"
+version = "0.4.0"
 description = "Distributed, DAG-driven build execution system with real-time scheduling, observability, and deterministic replay"
 readme = "README.md"
-license = { text = "AGPL-3.0-or-later", file = "LICENSE" }
+license = { file = "LICENSE" }
 authors = [
     { name = "Fester Contributors" },
 ]

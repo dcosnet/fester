@@ -323,7 +323,7 @@
 
     /* ---------- Bridge WS events into Fester.targets ----------
        Handles both legacy short type names (node/pipeline) and the
-       canonical EventType values (node_update/task_update/etc). */
+       EventType values (node_update/task_update/etc). */
     Fester.subscribe(event => {
         const type = event.type;
         // top-level fields (schema.FesterEvent shape)

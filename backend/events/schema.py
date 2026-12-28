@@ -18,7 +18,7 @@ class EventType(str, Enum):
 @dataclass
 class FesterEvent:
     """
-    Canonical event used everywhere in the system.
+    The event type used everywhere in the system.
     """
 
     type: EventType

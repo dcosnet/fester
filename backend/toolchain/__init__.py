@@ -1,10 +1,10 @@
 """Fester toolchain integration modules.
 
-Provides adapters for alternative/sovereign toolchains that can be
+Provides adapters for alternative toolchains that can be
 used alongside the default ccache+distcc+gcc pipeline.
 
 Provider architecture (table-driven, PEP 868):
-  - **btc.py**       — BTC.sh sovereign-forged toolchain (forensic stamps)
+  - **btc.py**       — BTC.sh toolchain (forensic stamps)
   - **chroot.py**    — Generic chroot + distro-specific providers:
                          native, buildroot, sourcemage, gentoo, lede, lunar
 

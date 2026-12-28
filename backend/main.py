@@ -58,7 +58,7 @@ ROOT = Path(__file__).resolve().parent.parent  # /home/z/my-project/fester
 app = FastAPI(
     title="Fester",
     description="Distributed build + scheduler + observability system",
-    version="0.2.0",
+    version="0.4.0",
 )
 
 # Attach WS stream to bus
@@ -594,7 +594,7 @@ def _debugger_current():
 async def health():
     return {
         "status": "ok",
-        "version": "0.2.0",
+        "version": "0.4.0",
         "bus_subscribers": len(bus.subscribers),
         "ws_clients": len(hub.clients),
         "builds_known": len(build_runner.list_builds()) if build_runner else 0,

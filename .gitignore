@@ -64,7 +64,7 @@ fester-data/
 /var/lib/fester/
 snapshots/
 cas/
-cache/
+/cache/
 *.qcow2
 *.tar.gz
 

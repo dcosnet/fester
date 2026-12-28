@@ -115,7 +115,7 @@ def metrics_prom():
     # also work.
     for n in snap["per_node"]:
         labels = f'node="{n["name"]}"'
-        # Canonical names (matching grafana config)
+        # Names used by the grafana config
         lines.append(f'fester_node_cpu{{{labels}}} {n["cpu_load"]}')
         lines.append(f'fester_node_temp{{{labels}}} {n["temp"]}')
         # Additional names
